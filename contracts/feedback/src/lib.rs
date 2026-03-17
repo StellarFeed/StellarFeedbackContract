@@ -1,13 +1,14 @@
 #![no_std]
-use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Bytes, BytesN, Env, Map, Symbol, Vec};
+use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, BytesN, Env, Symbol, Vec};
 
 pub const NFT_SYMBOL: Symbol = symbol_short!("FEEDBACK");
-pub const NFT_NAME: Symbol = symbol_short!("FeedbackNFT");
+pub const NFT_NAME: Symbol = symbol_short!("FDBK_NFT");
 
 #[contract]
 pub struct FeedbackContract;
 
-#[derive(Clone)]
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Review {
     pub reviewer: Address,
     pub product_id: Symbol,
@@ -16,17 +17,15 @@ pub struct Review {
     pub timestamp: u64,
 }
 
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum DataKey {
+    Reviews(Symbol),
+    Reputation(Address),
+}
+
 #[contractimpl]
 impl FeedbackContract {
-    // Storage keys
-    fn reviews_key(env: &Env, product_id: Symbol) -> Symbol {
-        symbol_short!("reviews").concat(&product_id.to_string())
-    }
-
-    fn reputation_key(env: &Env, user: Address) -> Symbol {
-        symbol_short!("rep").concat(&user.to_string())
-    }
-
     // Submit a review → increment reputation → mint NFT
     pub fn submit_review(
         env: Env,
@@ -38,49 +37,62 @@ impl FeedbackContract {
         reviewer.require_auth();
 
         // Store review
-        let mut reviews: Vec<Review> = env.storage().persistent().get(&Self::reviews_key(&env, product_id)).unwrap_or(Vec::new(&env));
+        let reviews_key = DataKey::Reviews(product_id.clone());
+        let mut reviews: Vec<Review> = env
+            .storage()
+            .persistent()
+            .get(&reviews_key)
+            .unwrap_or(Vec::new(&env));
         let review = Review {
             reviewer: reviewer.clone(),
-            product_id,
+            product_id: product_id.clone(),
             rating,
             review_hash,
             timestamp: env.ledger().timestamp(),
         };
         reviews.push_back(review);
-        env.storage().persistent().set(&Self::reviews_key(&env, product_id), &reviews);
+        env.storage().persistent().set(&reviews_key, &reviews);
 
         // Increment reputation
-        let key = Self::reputation_key(&env, reviewer.clone());
-        let mut rep: u32 = env.storage().persistent().get(&key).unwrap_or(0);
+        let rep_key = DataKey::Reputation(reviewer.clone());
+        let mut rep: u32 = env.storage().persistent().get(&rep_key).unwrap_or(0);
         rep += 1;  // Simple +1 per review; can add quality logic later
-        env.storage().persistent().set(&key, &rep);
+        env.storage().persistent().set(&rep_key, &rep);
 
         // Mint NFT (basic – use soroban-token-sdk for full NFT)
         // For real NFT: deploy a token contract or use built-in mint
         // Placeholder: emit event
-        env.events().publish(("review_submitted", reviewer, product_id, rating));
+        env.events()
+            .publish((symbol_short!("rev_sub"), reviewer, product_id), rating);
     }
 
     // Get reviews for a product
     pub fn get_reviews(env: Env, product_id: Symbol) -> Vec<Review> {
-        env.storage().persistent().get(&Self::reviews_key(&env, product_id)).unwrap_or(Vec::new(&env))
+        env.storage()
+            .persistent()
+            .get(&DataKey::Reviews(product_id))
+            .unwrap_or(Vec::new(&env))
     }
 
     // Get reputation
     pub fn get_reputation(env: Env, user: Address) -> u32 {
-        env.storage().persistent().get(&Self::reputation_key(&env, user)).unwrap_or(0)
+        env.storage()
+            .persistent()
+            .get(&DataKey::Reputation(user))
+            .unwrap_or(0)
     }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-    use soroban_sdk::testutils::{Address as _, Events};
-    use soroban_sdk::{Env, Symbol};
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::Env;
 
     #[test]
     fn test_submit_and_read() {
         let env = Env::default();
+        env.mock_all_auths();
         let contract_id = env.register(FeedbackContract, ());
         let client = FeedbackContractClient::new(&env, &contract_id);
 
